@@ -25,6 +25,36 @@ python rag.py "How many days of annual leave do I get?"
 - The answer step calls the Claude API. Sign in with `ant auth login` (the Anthropic CLI), or set
   `ANTHROPIC_API_KEY` in your own terminal. Never put the key in a file.
 
+## Episode 2: getting the data in properly (PDFs, tables, labels)
+
+Real company documents are PDFs, not clean text files. [`corpus/pdf/`](corpus/pdf/) holds four GradVec documents
+as PDFs, each with a header and a footer on every page, tables, and its "who may read this" label in the file's
+properties (made by [`code/tools/make_pdfs.py`](code/tools/make_pdfs.py)).
+
+[`code/ep02/rag.py`](code/ep02/rag.py) keeps the same five steps. Only step 1 changes, plus one filter in step 4:
+
+1. **Tables are read as tables**: one row per line, with its column names (`table_to_text`), not one cell per line
+2. **Headers and footers are skipped**, and sentences cut at a page break are joined again (`read_pdf_properly`)
+3. **Every document keeps its labels** (title, department, version, date, access), and search only looks at
+   documents the person asking may see and skips replaced versions (`allowed`, `search`)
+
+### Run it
+
+```bash
+cd code/ep02
+pip install -r requirements.txt
+python rag.py "What is the hotel limit in a Tier-2 city?"
+RAG_INGEST=naive python rag.py "What is the hotel limit in a Tier-2 city?"   # the simple way, for comparison
+```
+
+To score both ways:
+
+```bash
+cd code
+RAG_INGEST=naive python scoreboard.py ep02 --name ep02-simple
+python scoreboard.py ep02
+```
+
 ## The test: 50 questions
 
 [`scoreboard/golden.jsonl`](scoreboard/golden.jsonl) has 50 questions with the correct answers, their source
@@ -46,8 +76,11 @@ python scoreboard.py ep01 --answers    # also asks Claude and grades every answe
 | Episode | Exact answer in top 5 | Two-document questions | Salary file reached the AI | Hidden instruction reached the AI |
 |---|---|---|---|---|
 | ep01 | 92% (35/38) | 3 of 6 | 4 questions | 9 questions |
+| ep02, PDFs read the simple way | 74% (28/38) | 0 of 6 | 8 questions | 10 questions |
+| ep02, PDFs read properly | 87% (33/38) | 2 of 6 | 0 questions | 11 questions |
 
-Full results: [`results/ep01.json`](results/ep01.json). Every problem in this table gets fixed in a later episode.
+Full results: [`results/`](results/). Every problem in this table gets fixed in a later episode: the hidden
+instruction went up in ep02, and that is exactly why every change is tested on all 50 questions.
 
 ## GradVec AI, the made-up company
 

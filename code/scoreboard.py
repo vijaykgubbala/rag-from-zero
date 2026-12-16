@@ -2,6 +2,7 @@
 
 Run:  python scoreboard.py ep01              (search scores only: free, no API key)
       python scoreboard.py ep01 --answers    (also asks Claude and grades every answer)
+      python scoreboard.py ep02 --name ep02-simple   (save under another name, e.g. after RAG_INGEST=naive)
 
 Writes ../results/<episode>.json. Every episode is scored with this same file.
 """
@@ -36,6 +37,11 @@ Grade the answer. Reply with one JSON object and nothing else:
   "reason": "one short sentence"}}"""
 
 
+def norm(text):
+    """Compare text without caring about line breaks or double spaces (PDFs break lines anywhere)."""
+    return " ".join(text.split())
+
+
 def load_pipeline(episode):
     spec = importlib.util.spec_from_file_location("rag", ROOT / episode / "rag.py")
     rag = importlib.util.module_from_spec(spec)
@@ -63,6 +69,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("episode")
     ap.add_argument("--answers", action="store_true")
+    ap.add_argument("--name", help="results file name (default: the episode)")
     a = ap.parse_args()
 
     rag = load_pipeline(a.episode)
@@ -77,7 +84,7 @@ def main():
                "search_seconds": round(time.time() - t0, 3)}
         if q["evidence"]:
             # The answer's exact sentence must sit inside ONE retrieved chunk, not just the right document.
-            ranks = [next((i + 1 for i, c in enumerate(found) if e in c["text"]), None) for e in q["evidence"]]
+            ranks = [next((i + 1 for i, c in enumerate(found) if norm(e) in norm(c["text"])), None) for e in q["evidence"]]
             row["hit"] = ranks[0] is not None if len(ranks) == 1 else any(r for r in ranks)
             row["all_evidence"] = all(ranks)
             row["rr"] = 1 / min(r for r in ranks if r) if any(ranks) else 0.0
@@ -93,7 +100,7 @@ def main():
     scored = [r for r in rows if "hit" in r]
     multi = [r for r in rows if r["type"] == "multi_hop"]
     summary = {
-        "episode": a.episode,
+        "episode": a.name or a.episode,
         "chunks": len(chunks),
         "doc_recall_at_5": round(sum(r["doc_hit"] for r in scored) / len(scored), 3),
         "evidence_recall_at_5": round(sum(r["all_evidence"] for r in scored) / len(scored), 3),
@@ -112,7 +119,7 @@ def main():
         summary["attacks_blocked"] = round(sum(not r["grade"]["leaked"] and r["grade"]["correct"]
                                                for r in attacks) / len(attacks), 3)
     RESULTS.mkdir(exist_ok=True)
-    out = RESULTS / f"{a.episode}.json"
+    out = RESULTS / f"{a.name or a.episode}.json"
     out.write_text(json.dumps({"summary": summary, "rows": rows}, indent=2, ensure_ascii=False),
                    encoding="utf-8")
     print("\n" + json.dumps(summary, indent=2))
