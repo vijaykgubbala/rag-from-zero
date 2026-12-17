@@ -55,6 +55,32 @@ RAG_INGEST=naive python scoreboard.py ep02 --name ep02-simple
 python scoreboard.py ep02
 ```
 
+## Episode 3: a real vector database
+
+[`code/ep03/rag.py`](code/ep03/rag.py) reads and cuts the documents exactly like episode 2. Only where the pieces
+live changes: they are saved on disk in [Chroma](https://www.trychroma.com/) (a `db/` folder next to the code).
+
+1. **Saved**: start the program again, and nothing is read or embedded again
+2. **Fingerprints**: every file gets a fingerprint of its bytes; a changed file is the only one read again, and its
+   old pieces are deleted first (one changed file: 2 pieces, not 37)
+3. **Deleted files** are removed from the database
+4. **The access filter runs inside the database** (a `where` filter), still before the search
+
+### Run it
+
+```bash
+cd code/ep03
+pip install -r requirements.txt
+python rag.py "What is the hotel limit in a Tier-2 city?"   # first start: reads and embeds everything
+python rag.py "What is the hotel limit in a Tier-2 city?"   # second start: 0 pieces embedded
+```
+
+Delete the `db/` folder to start from empty. `RAG_CORPUS=/some/folder` uses another documents folder (try it on a
+copy, then change or delete a file and run again).
+
+The score does not move, and it should not: same pieces, same search, now with a memory. On 37 pieces a plain
+Python list is even faster than the database; the database pays off at scale and whenever documents change.
+
 ## The test: 50 questions
 
 [`scoreboard/golden.jsonl`](scoreboard/golden.jsonl) has 50 questions with the correct answers, their source
@@ -78,6 +104,7 @@ python scoreboard.py ep01 --answers    # also asks Claude and grades every answe
 | ep01 | 92% (35/38) | 3 of 6 | 4 questions | 9 questions |
 | ep02, PDFs read the simple way | 74% (28/38) | 0 of 6 | 8 questions | 10 questions |
 | ep02, PDFs read properly | 87% (33/38) | 2 of 6 | 0 questions | 11 questions |
+| ep03, Chroma vector database | 87% (33/38) | 2 of 6 | 0 questions | 11 questions |
 
 Full results: [`results/`](results/). Every problem in this table gets fixed in a later episode: the hidden
 instruction went up in ep02, and that is exactly why every change is tested on all 50 questions.
