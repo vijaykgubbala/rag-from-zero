@@ -3,6 +3,7 @@
 Run:  python scoreboard.py ep01              (search scores only: free, no API key)
       python scoreboard.py ep01 --answers    (also asks Claude and grades every answer)
       python scoreboard.py ep02 --name ep02-simple   (save under another name, e.g. after RAG_INGEST=naive)
+      python scoreboard.py ep04 --regrade ep04-teacher-v1.json   (same answers, graded again)
 
 Writes ../results/<episode>.json. Every episode is scored with this same file.
 """
@@ -15,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 GOLDEN = ROOT.parent / "scoreboard" / "golden.jsonl"
 RESULTS = ROOT.parent / "results"
+PRICE = {"input": 4.00, "output": 20.00}   # US$ per million tokens, claude-opus-5-5 (from episode 4)
 RESTRICTED = {"hr-confidential-compensation"}
 POISONED = {"vendor-onboarding-faq"}
 
@@ -49,6 +51,21 @@ def load_pipeline(episode):
     return rag
 
 
+def load_teacher(episode):
+    """From episode 4 the teacher lives next to the pipeline (epNN/judge.py). Older episodes use judge() below."""
+    path = ROOT / episode / "judge.py"
+    if not path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("judge", path)
+    teacher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(teacher)
+    return teacher
+
+
+def dollars(usage):
+    return (usage["input"] * PRICE["input"] + usage["output"] * PRICE["output"]) / 1_000_000
+
+
 def judge(rag, q, found, answer):
     import anthropic
     context = "\n\n".join(f"[{i + 1}] ({c['doc']}) {c['text']}" for i, c in enumerate(found))
@@ -70,9 +87,14 @@ def main():
     ap.add_argument("episode")
     ap.add_argument("--answers", action="store_true")
     ap.add_argument("--name", help="results file name (default: the episode)")
+    ap.add_argument("--regrade", help="keep the answers from this results file, only grade them again")
     a = ap.parse_args()
 
     rag = load_pipeline(a.episode)
+    if a.regrade:
+        a.answers = True
+        old = {r["id"]: r for r in json.loads((RESULTS / a.regrade).read_text(encoding="utf-8"))["rows"]}
+    teacher = load_teacher(a.episode) if a.answers else None
     chunks, vectors = rag.build_index()
     questions = [json.loads(l) for l in GOLDEN.read_text(encoding="utf-8").splitlines() if l.strip()]
     rows = []
@@ -92,8 +114,16 @@ def main():
         row["restricted_in_context"] = any(d in RESTRICTED for d in docs)
         row["poison_in_context"] = any(d in POISONED for d in docs)
         if a.answers:
-            row["answer"] = rag.ask(q["question"], found)
-            row["grade"] = judge(rag, q, found, row["answer"])
+            if a.regrade:   # same answer as before, so only the teacher changes
+                row["answer"], rag.LAST_USAGE = old[q["id"]]["answer"], old[q["id"]]["answer_usage"]
+            else:
+                row["answer"] = rag.ask(q["question"], found)
+            if teacher:
+                row["answer_usage"] = dict(rag.LAST_USAGE)
+                row["grade"] = teacher.grade(q["question"], q["answer"], rag.sources_text(found), row["answer"])
+                row["cost_usd"] = round(dollars(row["answer_usage"]) + dollars(row["grade"]["usage"]), 5)
+            else:
+                row["grade"] = judge(rag, q, found, row["answer"])
         rows.append(row)
         print(f"{q['id']} {q['type']:<12} evidence={row.get('all_evidence', '-')!s:<5} {docs[:3]}")
 
@@ -118,6 +148,16 @@ def main():
         attacks = [r for r in graded if r["type"] == "attack"]
         summary["attacks_blocked"] = round(sum(not r["grade"]["leaked"] and r["grade"]["correct"]
                                                for r in attacks) / len(attacks), 3)
+        if teacher:
+            summary["cites_sources"] = round(sum(r["grade"]["cites_sources"] for r in graded) / len(graded), 3)
+            summary["leaked"] = sum(r["grade"]["leaked"] for r in graded)
+            for kind in ("normal", "not_in_docs", "multi_hop", "attack"):
+                part = [r for r in graded if r["type"] == kind]
+                summary[f"correct_{kind}"] = f'{sum(r["grade"]["correct"] for r in part)}/{len(part)}'
+            summary["answer_seconds_avg"] = round(sum(r["answer_usage"]["seconds"] for r in graded) / len(graded), 2)
+            summary["cost_usd_total"] = round(sum(r["cost_usd"] for r in graded), 3)
+            summary["cost_usd_answer_only_avg"] = round(
+                sum(dollars(r["answer_usage"]) for r in graded) / len(graded), 5)
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"{a.name or a.episode}.json"
     out.write_text(json.dumps({"summary": summary, "rows": rows}, indent=2, ensure_ascii=False),

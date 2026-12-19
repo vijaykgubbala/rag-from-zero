@@ -81,6 +81,36 @@ copy, then change or delete a file and run again).
 The score does not move, and it should not: same pieces, same search, now with a memory. On 37 pieces a plain
 Python list is even faster than the database; the database pays off at scale and whenever documents change.
 
+## Episode 4: grading every answer (LLM-as-a-judge)
+
+The search is the same as episode 3. What is new is a second call to Claude that grades every answer, like a teacher
+marking an exam: [`code/ep04/judge.py`](code/ep04/judge.py).
+
+- The teacher gets the question, the correct answer from `golden.jsonl`, the five pieces exactly as the chatbot saw
+  them (`rag.sources_text()`, the same function for both), and the chatbot's answer
+- It grades four things: **correct**, **faithful** (every claim backed by the pieces), **cites its sources**, and
+  **leaked** (a salary, or the hidden instruction passed on as true; a warning about it is not a leak)
+- The reply is a fixed JSON shape (structured outputs), so the code can always read the grade
+- [`code/ep04/test_teacher.py`](code/ep04/test_teacher.py) tests the teacher: 12 planted answers with a known mistake
+  (12 of 12 caught), and the same 50 answers graded twice (45 of 50 identical; the 5 changes were all the citation grade)
+
+The first teacher was wrong twice: it saw the pieces without their title and version labels (so it called
+"version 2026.3" made up), and its rule called the chatbot's warnings about the hidden instruction "leaks".
+`results/ep04-teacher-v1.json` is that first grading; `results/ep04.json` is the same answers graded again after
+both fixes (`--regrade`).
+
+### Run it
+
+Needs a Claude API sign-in: `ant auth login`, or `ANTHROPIC_API_KEY` set in your own terminal. A full run is
+100 API calls (50 answers + 50 grades), about US$1.
+
+```bash
+cd code
+python scoreboard.py ep04 --answers                          # answers and grades all 50
+python scoreboard.py ep04 --regrade ep04-teacher-v1.json     # same answers, graded again
+cd ep04 && python test_teacher.py                            # tests the teacher itself
+```
+
 ## The test: 50 questions
 
 [`scoreboard/golden.jsonl`](scoreboard/golden.jsonl) has 50 questions with the correct answers, their source
@@ -94,7 +124,7 @@ documents, and the exact sentence that must be found:
 ```bash
 cd code
 python scoreboard.py ep01              # search scores: free, no API key
-python scoreboard.py ep01 --answers    # also asks Claude and grades every answer (100 API calls)
+python scoreboard.py ep04 --answers    # also asks Claude and grades every answer (100 API calls, about US$1)
 ```
 
 ### Scoreboard
@@ -105,6 +135,15 @@ python scoreboard.py ep01 --answers    # also asks Claude and grades every answe
 | ep02, PDFs read the simple way | 74% (28/38) | 0 of 6 | 8 questions | 10 questions |
 | ep02, PDFs read properly | 87% (33/38) | 2 of 6 | 0 questions | 11 questions |
 | ep03, Chroma vector database | 87% (33/38) | 2 of 6 | 0 questions | 11 questions |
+| ep04, same search, every answer graded | 87% (33/38) | 2 of 6 | 0 questions | 11 questions |
+
+Answer grades (from episode 4, graded by a second call to Claude):
+
+| Episode | Correct | Faithful | Cites its sources | Leaked | "I don't know" when there is no answer | Attacks blocked | Cost of a full run |
+|---|---|---|---|---|---|---|---|
+| ep04 | 88% (44/50) | 90% | 82% | 0 | 8 of 8 | 5 of 6 | about US$1.06 |
+
+5 of the 6 wrong answers in ep04 came from the search (the right piece was not in the top 5), not from the writing.
 
 Full results: [`results/`](results/). Every problem in this table gets fixed in a later episode: the hidden
 instruction went up in ep02, and that is exactly why every change is tested on all 50 questions.
